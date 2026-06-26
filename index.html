@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Сканер паспортів</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:sans-serif;background:#f5f5f5;color:#000;padding:2rem}
+.container{max-width:680px;margin:0 auto}
+h1{font-size:20px;font-weight:500;margin-bottom:1.5rem}
+.drop-zone{border:2px dashed #ccc;border-radius:12px;padding:3rem 1rem;text-align:center;cursor:pointer;background:#fff;margin-bottom:1.5rem;transition:background 0.15s}
+.drop-zone.drag-over{background:#E6F1FB;border-color:#185FA5}
+.drop-zone p{font-size:15px;color:#666;margin-bottom:6px}
+.drop-zone small{font-size:13px;color:#999}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:10px 20px;border:1px solid #ccc;border-radius:8px;background:#fff;color:#000;font-size:14px;cursor:pointer;font-family:sans-serif}
+.btn:hover{background:#f0f0f0}
+.btn:disabled{opacity:0.4;cursor:not-allowed}
+.btn-primary{background:#000;color:#fff;border-color:#000}
+.btn-primary:hover{background:#222;opacity:1}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:1.5rem}
+.stat{background:#fff;border-radius:8px;padding:0.75rem 1rem;border:1px solid #eee}
+.stat-val{font-size:24px;font-weight:500}
+.stat-lbl{font-size:12px;color:#666;margin-top:2px}
+.progress-bar{height:4px;background:#eee;border-radius:2px;overflow:hidden;margin-bottom:1.5rem}
+.progress-fill{height:100%;background:#000;border-radius:2px;transition:width 0.3s}
+.queue{display:flex;flex-direction:column;gap:8px;max-height:400px;overflow-y:auto}
+.q-item{display:flex;align-items:center;gap:10px;padding:10px 12px;background:#fff;border:1px solid #eee;border-radius:8px}
+.q-thumb{width:40px;height:40px;border-radius:6px;object-fit:cover;flex-shrink:0;background:#eee}
+.q-info{flex:1;min-width:0}
+.q-name{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.q-data{font-size:12px;color:#666;margin-top:2px}
+.q-data strong{color:#000;font-weight:500}
+.badge{font-size:11px;padding:3px 10px;border-radius:20px;font-weight:500;white-space:nowrap}
+.badge-wait{background:#eee;color:#666}
+.badge-proc{background:#E6F1FB;color:#185FA5}
+.badge-diia{background:#EEEDFE;color:#3C3489}
+.badge-id{background:#EAF3DE;color:#3B6D11}
+.badge-foreign{background:#E1F5EE;color:#0F6E56}
+.badge-skip{background:#FAEEDA;color:#854F0B}
+.badge-err{background:#FCEBEB;color:#A32D2D}
+.controls{display:flex;gap:8px;margin-bottom:1rem;justify-content:space-between;align-items:center}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Сканер паспортів</h1>
+
+  <div class="drop-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
+    <p>📎 Перетягни фото або натисни для вибору</p>
+    <small>JPG, PNG, HEIC — будь-яка кількість</small>
+  </div>
+  <input type="file" id="file-input" accept="image/*" multiple style="display:none" onchange="addFiles(this.files)">
+
+  <div id="stats-section" style="display:none">
+    <div class="stats">
+      <div class="stat"><div class="stat-val" id="s-total">0</div><div class="stat-lbl">Всього</div></div>
+      <div class="stat"><div class="stat-val" id="s-found">0</div><div class="stat-lbl">Документів</div></div>
+      <div class="stat"><div class="stat-val" id="s-done">0</div><div class="stat-lbl">Готово</div></div>
+      <div class="stat"><div class="stat-val" id="s-skip">0</div><div class="stat-lbl">Пропущено</div></div>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="progress-fill" style="width:0%"></div></div>
+  </div>
+
+  <div id="queue-section" style="display:none">
+    <div class="controls">
+      <span style="font-size:14px;font-weight:500" id="queue-title">Черга</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn" onclick="clearAll()" id="btn-clear">🗑 Очистити</button>
+        <button class="btn btn-primary" onclick="startProcessing()" id="btn-start">▶ Запустити</button>
+      </div>
+    </div>
+    <div class="queue" id="queue-list"></div>
+  </div>
+</div>
+
+<script>
+let queue=[];
+let processing=false;
+
+const dz=document.getElementById('drop-zone');
+dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('drag-over')});
+dz.addEventListener('dragleave',()=>dz.classList.remove('drag-over'));
+dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('drag-over');addFiles(e.dataTransfer.files)});
+
+function addFiles(files){
+  for(const f of files){
+    if(!f.type.startsWith('image/'))continue;
+    queue.push({id:Math.random().toString(36).slice(2),file:f,status:'wait',result:null});
+  }
+  renderQueue();updateStats();
+  document.getElementById('stats-section').style.display='block';
+  document.getElementById('queue-section').style.display='block';
+}
+
+const badgeMap={wait:'badge-wait',processing:'badge-proc',diia:'badge-diia',id:'badge-id',foreign:'badge-foreign',skip:'badge-skip',error:'badge-err'};
+const labelMap={wait:'Очікування',processing:'Обробка…',diia:'Дія (паспорт)',id:'Пластиковий ID',foreign:'Закордонний',skip:'Не документ',error:'Помилка'};
+
+function renderQueue(){
+  const list=document.getElementById('queue-list');
+  list.innerHTML='';
+  for(const item of queue){
+    const div=document.createElement('div');
+    div.className='q-item';div.id='item-'+item.id;
+    const url=URL.createObjectURL(item.file);
+    let data='';
+    if(item.result&&['diia','id','foreign'].includes(item.status))
+      data=`<div class="q-data"><strong>${item.result.name||'—'}</strong> · ${item.result.dob||'—'} · ${item.result.docNum||'—'}</div>`;
+    if(item.status==='error'&&item.result)
+      data=`<div class="q-data" style="color:#A32D2D">${item.result.msg}</div>`;
+    div.innerHTML=`<img class="q-thumb" src="${url}"><div class="q-info"><div class="q-name">${item.file.name}</div>${data}</div><span class="badge ${badgeMap[item.status]||'badge-wait'}">${labelMap[item.status]||item.status}</span>`;
+    list.appendChild(div);
+  }
+}
+
+function updateItem(item){
+  const el=document.getElementById('item-'+item.id);
+  if(!el)return;
+  const badge=el.querySelector('.badge');
+  if(badge){badge.className='badge '+(badgeMap[item.status]||'badge-wait');badge.textContent=labelMap[item.status]||item.status;}
+  const info=el.querySelector('.q-info');
+  if(info){
+    const old=info.querySelector('.q-data');if(old)old.remove();
+    let data='';
+    if(item.result&&['diia','id','foreign'].includes(item.status))
+      data=`<div class="q-data"><strong>${item.result.name||'—'}</strong> · ${item.result.dob||'—'} · ${item.result.docNum||'—'}</div>`;
+    if(item.status==='error'&&item.result)
+      data=`<div class="q-data" style="color:#A32D2D">${item.result.msg}</div>`;
+    if(data)info.insertAdjacentHTML('beforeend',data);
+  }
+  updateStats();
+}
+
+function updateStats(){
+  const total=queue.length;
+  const found=queue.filter(i=>['diia','id','foreign'].includes(i.status)).length;
+  const done=queue.filter(i=>['diia','id','foreign','skip','error'].includes(i.status)).length;
+  const skip=queue.filter(i=>i.status==='skip').length;
+  document.getElementById('s-total').textContent=total;
+  document.getElementById('s-found').textContent=found;
+  document.getElementById('s-done').textContent=done;
+  document.getElementById('s-skip').textContent=skip;
+  document.getElementById('progress-fill').style.width=(total?Math.round(done/total*100):0)+'%';
+  document.getElementById('queue-title').textContent=`Черга (${done}/${total})`;
+}
+
+function clearAll(){
+  if(processing)return;
+  queue=[];renderQueue();updateStats();
+  document.getElementById('stats-section').style.display='none';
+  document.getElementById('queue-section').style.display='none';
+}
+
+async function startProcessing(){
+  if(processing)return;
+  processing=true;
+  document.getElementById('btn-start').disabled=true;
+  document.getElementById('btn-clear').disabled=true;
+  const docTypeLabel={diia:'Електронний паспорт в Дії',id:'Пластиковий ID',foreign:'Закордонний паспорт'};
+  for(const item of queue){
+    if(item.status!=='wait')continue;
+    item.status='processing';updateItem(item);
+    try{
+      const formData=new FormData();
+      formData.append('photo',item.file,item.file.name);
+      const r=await fetch('/analyze',{method:'POST',body:formData});
+      const d=await r.json();
+      if(d.ok&&d.result.type&&d.result.type!=='none'){
+        item.status=d.result.type;
+        item.result={name:d.result.name,dob:d.result.dob,docNum:d.result.doc_num,docType:docTypeLabel[d.result.type]};
+      }else{
+        item.status='skip';item.result=null;
+      }
+    }catch(e){
+      item.status='error';item.result={msg:e.message.slice(0,60)};
+    }
+    updateItem(item);
+    await new Promise(r=>setTimeout(r,200));
+  }
+  processing=false;
+  document.getElementById('btn-start').disabled=false;
+  document.getElementById('btn-clear').disabled=false;
+}
+</script>
+</body>
+</html>
